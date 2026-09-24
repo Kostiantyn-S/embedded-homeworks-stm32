@@ -1,3 +1,5 @@
+// main.c stm (NOT FULL)
+
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
@@ -18,10 +20,15 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usart.h"
+#include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <string.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdbool.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -42,19 +49,109 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+#define RB_SIZE 64
+static volatile uint8_t  rb[RB_SIZE];
+static volatile uint16_t rb_head = 0;
+static volatile uint16_t rb_tail = 0;
+static uint8_t           rx_byte;
 
+static volatile uint32_t link_errors = 0;
+static volatile uint32_t rb_overflow = 0;
+
+static char    line[32];
+static uint8_t line_len = 0;
+
+static bool esp_led_state = false;
+static GPIO_PinState btn_prev_state = GPIO_PIN_SET;
+static uint32_t btn_last_change_tick = 0;
+#define BTN_DEBOUNCE_MS 50
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
-static void MX_GPIO_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static void log_printf(const char *fmt, ...)
+{
+  char buf[96];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  if (n <= 0) return;
+  if (n > (int)sizeof buf - 1) n = sizeof buf - 1;
+  HAL_UART_Transmit(&huart1, (uint8_t *)buf, (uint16_t)n, 50);
+}
 
+static void link_send(const char *s)
+{
+  HAL_UART_Transmit(&huart2, (uint8_t *)s, (uint16_t)strlen(s), 50);
+}
+
+static void led_set(int on)
+{
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, on ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART2) {
+    uint16_t next = (rb_head + 1) % RB_SIZE;
+    if (next != rb_tail) {
+      rb[rb_head] = rx_byte;
+      rb_head = next;
+    } else {
+      rb_overflow++;
+    }
+    HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+  }
+}
+
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (huart->Instance == USART2) {
+    link_errors++;
+    __HAL_UART_CLEAR_OREFLAG(huart);
+    HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+  }
+}
+
+static void handle_command(const char *cmd)
+{
+  if (strcmp(cmd, "ON") == 0) {
+    led_set(1);
+    link_send("ACK ON\n");
+    log_printf("[STM] RX 'ON'  -> LED ON\r\n");
+  } else if (strcmp(cmd, "OFF") == 0) {
+    led_set(0);
+    link_send("ACK OFF\n");
+    log_printf("[STM] RX 'OFF' -> LED OFF\r\n");
+  } else if (cmd[0] != '\0') {
+    link_send("ERR\n");
+    log_printf("[STM] unknown cmd: '%s'\r\n", cmd);
+  }
+}
+
+static void handle_button(void)
+{
+  GPIO_PinState state = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0);
+  uint32_t now = HAL_GetTick();
+
+  if (state != btn_prev_state && (now - btn_last_change_tick) >= BTN_DEBOUNCE_MS) {
+    btn_last_change_tick = now;
+    if (state == GPIO_PIN_RESET) {
+      esp_led_state = !esp_led_state;
+      link_send(esp_led_state ? "ESP_ON\n" : "ESP_OFF\n");
+      log_printf("[STM] Кнопка -> %s\r\n", esp_led_state ? "ESP_ON" : "ESP_OFF");
+    }
+    btn_prev_state = state;
+  }
+}
 /* USER CODE END 0 */
 
 /**
@@ -86,19 +183,53 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
+  MX_USART2_UART_Init();
+  MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
+   led_set(0);
+   log_printf("\r\n[STM] boot. link USART2 9600 8N1 (PA2/PA3), log USART1 115200\r\n");
+   HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
+   uint32_t last_errors = 0;
 
+   __HAL_RCC_GPIOA_CLK_ENABLE();
+   GPIO_InitTypeDef btn_init = {0};
+   btn_init.Pin = GPIO_PIN_0;
+   btn_init.Mode = GPIO_MODE_INPUT;
+   btn_init.Pull = GPIO_PULLUP;
+   HAL_GPIO_Init(GPIOA, &btn_init);
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+	  handle_button();
+
+	  while (rb_tail != rb_head) {
+	        char c = (char)rb[rb_tail];
+	        rb_tail = (rb_tail + 1) % RB_SIZE;
+
+	        if (c == '\r') continue;
+	        if (c == '\n') {
+	          line[line_len] = '\0';
+	          handle_command(line);
+	          line_len = 0;
+	        } else if (line_len < sizeof(line) - 1) {
+	          line[line_len++] = c;
+	        } else {
+	          line_len = 0;
+	        }
+	      }
+
+	      if (link_errors != last_errors) {
+	        last_errors = link_errors;
+	        log_printf("[STM] UART error #%lu (baud/parity mismatch? noise?)\r\n",
+	                   (unsigned long)last_errors);
+	      }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    HAL_GPIO_TogglePin(Led_GPIO_Port, Led_Pin);
-    HAL_Delay(500);
+
   }
   /* USER CODE END 3 */
 }
@@ -124,8 +255,8 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 25;
-  RCC_OscInitStruct.PLL.PLLN = 192;
+  RCC_OscInitStruct.PLL.PLLM = 12;
+  RCC_OscInitStruct.PLL.PLLN = 96;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
   RCC_OscInitStruct.PLL.PLLQ = 4;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
@@ -146,44 +277,6 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-}
-
-/**
-  * @brief GPIO Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_GPIO_Init(void)
-{
-  GPIO_InitTypeDef GPIO_InitStruct = {0};
-  /* USER CODE BEGIN MX_GPIO_Init_1 */
-
-  /* USER CODE END MX_GPIO_Init_1 */
-
-  /* GPIO Ports Clock Enable */
-  __HAL_RCC_GPIOC_CLK_ENABLE();
-  __HAL_RCC_GPIOH_CLK_ENABLE();
-  __HAL_RCC_GPIOA_CLK_ENABLE();
-
-  /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(Led_GPIO_Port, Led_Pin, GPIO_PIN_RESET);
-
-  /*Configure GPIO pin : Led_Pin */
-  GPIO_InitStruct.Pin = Led_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(Led_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : BTN_Pin */
-  GPIO_InitStruct.Pin = BTN_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  HAL_GPIO_Init(BTN_GPIO_Port, &GPIO_InitStruct);
-
-  /* USER CODE BEGIN MX_GPIO_Init_2 */
-
-  /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
