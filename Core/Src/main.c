@@ -1,5 +1,3 @@
-// main.c stm (NOT FULL)
-
 /* USER CODE BEGIN Header */
 /**
   ******************************************************************************
@@ -20,15 +18,12 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "usart.h"
-#include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include <string.h>
+
 #include <stdio.h>
-#include <stdarg.h>
-#include <stdbool.h>
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -39,6 +34,8 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 
+#define RAW_TO_MV(x)  ((uint32_t)(x) * 3300UL / 4095UL)
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -47,111 +44,59 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+ADC_HandleTypeDef hadc1;
+DMA_HandleTypeDef hdma_adc1;
+
+TIM_HandleTypeDef htim2;
+TIM_HandleTypeDef htim3;
+
+UART_HandleTypeDef huart1;
+DMA_HandleTypeDef hdma_usart1_tx;
 
 /* USER CODE BEGIN PV */
-#define RB_SIZE 64
-static volatile uint8_t  rb[RB_SIZE];
-static volatile uint16_t rb_head = 0;
-static volatile uint16_t rb_tail = 0;
-static uint8_t           rx_byte;
+volatile uint8_t adcHalfReady = 0;   /* 0 - нічого, 1 - перша половина, 2 - друга */
+uint16_t statMin = 4095;
+uint16_t statMax = 0;
+uint32_t statSum = 0;
+uint32_t statCount = 0;
 
-static volatile uint32_t link_errors = 0;
-static volatile uint32_t rb_overflow = 0;
+#define ADC_BUFFER_SIZE 16U
 
-static char    line[32];
-static uint8_t line_len = 0;
+uint16_t adcBuffer[ADC_BUFFER_SIZE];
+volatile uint16_t adcLatest = 0;
+volatile uint8_t adcReady = 0;
 
-static bool esp_led_state = false;
-static GPIO_PinState btn_prev_state = GPIO_PIN_SET;
-static uint32_t btn_last_change_tick = 0;
-#define BTN_DEBOUNCE_MS 50
+uint32_t adcValue = 0;
+uint32_t pwmValue = 0;
+uint32_t lastPrint = 0;
+char uartText[64];
+
+uint8_t uartTest[128];
+volatile uint32_t uartBlockingTicks = 0;
+volatile uint8_t uartBusy = 0;
+
+volatile uint32_t uartDmaStartTicks = 0;
+volatile uint32_t uartDmaLaunchTicks = 0;
+volatile uint32_t uartDmaFullTicks = 0;
+volatile uint8_t uartTestDone;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_DMA_Init(void);
+static void MX_ADC1_Init(void);
+static void MX_TIM2_Init(void);
+static void MX_TIM3_Init(void);
+static void MX_USART1_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void log_printf(const char *fmt, ...)
-{
-  char buf[96];
-  va_list ap;
-  va_start(ap, fmt);
-  int n = vsnprintf(buf, sizeof buf, fmt, ap);
-  va_end(ap);
-  if (n <= 0) return;
-  if (n > (int)sizeof buf - 1) n = sizeof buf - 1;
-  HAL_UART_Transmit(&huart1, (uint8_t *)buf, (uint16_t)n, 50);
-}
 
-static void link_send(const char *s)
-{
-  HAL_UART_Transmit(&huart2, (uint8_t *)s, (uint16_t)strlen(s), 50);
-}
-
-static void led_set(int on)
-{
-  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, on ? GPIO_PIN_RESET : GPIO_PIN_SET);
-}
-
-void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
-{
-  if (huart->Instance == USART2) {
-    uint16_t next = (rb_head + 1) % RB_SIZE;
-    if (next != rb_tail) {
-      rb[rb_head] = rx_byte;
-      rb_head = next;
-    } else {
-      rb_overflow++;
-    }
-    HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
-  }
-}
-
-
-void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
-{
-  if (huart->Instance == USART2) {
-    link_errors++;
-    __HAL_UART_CLEAR_OREFLAG(huart);
-    HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
-  }
-}
-
-static void handle_command(const char *cmd)
-{
-  if (strcmp(cmd, "ON") == 0) {
-    led_set(1);
-    link_send("ACK ON\n");
-    log_printf("[STM] RX 'ON'  -> LED ON\r\n");
-  } else if (strcmp(cmd, "OFF") == 0) {
-    led_set(0);
-    link_send("ACK OFF\n");
-    log_printf("[STM] RX 'OFF' -> LED OFF\r\n");
-  } else if (cmd[0] != '\0') {
-    link_send("ERR\n");
-    log_printf("[STM] unknown cmd: '%s'\r\n", cmd);
-  }
-}
-
-static void handle_button(void)
-{
-  GPIO_PinState state = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0);
-  uint32_t now = HAL_GetTick();
-
-  if (state != btn_prev_state && (now - btn_last_change_tick) >= BTN_DEBOUNCE_MS) {
-    btn_last_change_tick = now;
-    if (state == GPIO_PIN_RESET) {
-      esp_led_state = !esp_led_state;
-      link_send(esp_led_state ? "ESP_ON\n" : "ESP_OFF\n");
-      log_printf("[STM] Кнопка -> %s\r\n", esp_led_state ? "ESP_ON" : "ESP_OFF");
-    }
-    btn_prev_state = state;
-  }
-}
 /* USER CODE END 0 */
 
 /**
@@ -183,53 +128,95 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_USART2_UART_Init();
+  MX_DMA_Init();
+  MX_ADC1_Init();
+  MX_TIM2_Init();
+  MX_TIM3_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
-   led_set(0);
-   log_printf("\r\n[STM] boot. link USART2 9600 8N1 (PA2/PA3), log USART1 115200\r\n");
-   HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
-   uint32_t last_errors = 0;
 
-   __HAL_RCC_GPIOA_CLK_ENABLE();
-   GPIO_InitTypeDef btn_init = {0};
-   btn_init.Pin = GPIO_PIN_0;
-   btn_init.Mode = GPIO_MODE_INPUT;
-   btn_init.Pull = GPIO_PULLUP;
-   HAL_GPIO_Init(GPIOA, &btn_init);
+  CoreDebug ->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT ->CYCCNT = 0;
+  DWT ->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+
+  for (uint32_t i=0; i<126; i++)
+	  uartTest[i] = 'A';
+  uartTest[126] = '\r';
+  uartTest[127] = '\n';
+
+
+  uint32_t startTicks = DWT->CYCCNT;
+//  if (HAL_UART_Transmit(&huart1, uartTest, 128, 100) != HAL_OK)
+//	  Error_Handler();
+  uartBusy = 1;
+
+  if (HAL_UART_Transmit_DMA(&huart1, uartTest, 128) != HAL_OK)
+	  Error_Handler();
+
+
+  uartBlockingTicks = DWT->CYCCNT - startTicks;
+
+
+  if (HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1) != HAL_OK)
+	  Error_Handler();
+  if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adcBuffer, ADC_BUFFER_SIZE) != HAL_OK)
+ 	  Error_Handler();
+  if (HAL_TIM_Base_Start(&htim2) != HAL_OK)
+ 	  Error_Handler();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  handle_button();
-
-	  while (rb_tail != rb_head) {
-	        char c = (char)rb[rb_tail];
-	        rb_tail = (rb_tail + 1) % RB_SIZE;
-
-	        if (c == '\r') continue;
-	        if (c == '\n') {
-	          line[line_len] = '\0';
-	          handle_command(line);
-	          line_len = 0;
-	        } else if (line_len < sizeof(line) - 1) {
-	          line[line_len++] = c;
-	        } else {
-	          line_len = 0;
-	        }
-	      }
-
-	      if (link_errors != last_errors) {
-	        last_errors = link_errors;
-	        log_printf("[STM] UART error #%lu (baud/parity mismatch? noise?)\r\n",
-	                   (unsigned long)last_errors);
-	      }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+	  if (adcReady) {
+		  adcReady = 0;
+		  uint16_t adc = adcLatest;
+		  pwmValue = adc * 1000UL / 4095UL;
+		  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, pwmValue);
+	  }
 
+	  if (adcHalfReady) {
+		  uint8_t half = adcHalfReady;
+		  adcHalfReady = 0;
+
+		  uint16_t *p = (half == 1) ? &adcBuffer[0] : &adcBuffer[ADC_BUFFER_SIZE / 2];
+		  for (uint32_t i = 0; i < ADC_BUFFER_SIZE / 2; i++) {
+			  uint16_t v = p[i];
+			  if (v < statMin) statMin = v;
+			  if (v > statMax) statMax = v;
+			  statSum += v;
+			  statCount++;
+		  }
+	  }
+
+	  if (!uartBusy && statCount > 0 && (HAL_GetTick() - lastPrint >= 500)) {
+		  lastPrint = HAL_GetTick();
+
+		  uint32_t vmin = RAW_TO_MV(statMin);
+		  uint32_t vmax = RAW_TO_MV(statMax);
+		  uint32_t vpp  = vmax - vmin;
+		  uint32_t vavg = RAW_TO_MV(statSum / statCount);
+
+		  int len = snprintf(uartText, sizeof(uartText),
+				  "Vmin=%4lu  Vmax=%4lu  Vpp=%4lu  Vavg=%4lu (mV)\r\n",
+				  (unsigned long)vmin, (unsigned long)vmax,
+				  (unsigned long)vpp, (unsigned long)vavg);
+
+		  statMin = 4095;
+		  statMax = 0;
+		  statSum = 0;
+		  statCount = 0;
+
+		  uartBusy = 1;
+		  if (HAL_UART_Transmit_DMA(&huart1, (uint8_t *)uartText, len) != HAL_OK) {
+			  uartBusy = 0;
+		  }
+	  }
   }
   /* USER CODE END 3 */
 }
@@ -251,14 +238,10 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
-  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 12;
-  RCC_OscInitStruct.PLL.PLLN = 96;
-  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
-  RCC_OscInitStruct.PLL.PLLQ = 4;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
     Error_Handler();
@@ -268,18 +251,296 @@ void SystemClock_Config(void)
   */
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_3) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_0) != HAL_OK)
   {
     Error_Handler();
   }
 }
 
+/**
+  * @brief ADC1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_ADC1_Init(void)
+{
+
+  /* USER CODE BEGIN ADC1_Init 0 */
+
+  /* USER CODE END ADC1_Init 0 */
+
+  ADC_ChannelConfTypeDef sConfig = {0};
+
+  /* USER CODE BEGIN ADC1_Init 1 */
+
+  /* USER CODE END ADC1_Init 1 */
+
+  /** Configure the global features of the ADC (Clock, Resolution, Data Alignment and number of conversion)
+  */
+  hadc1.Instance = ADC1;
+  hadc1.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
+  hadc1.Init.Resolution = ADC_RESOLUTION_12B;
+  hadc1.Init.ScanConvMode = DISABLE;
+  hadc1.Init.ContinuousConvMode = DISABLE;
+  hadc1.Init.DiscontinuousConvMode = DISABLE;
+  hadc1.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_RISING;
+  hadc1.Init.ExternalTrigConv = ADC_EXTERNALTRIGCONV_T2_TRGO;
+  hadc1.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc1.Init.NbrOfConversion = 1;
+  hadc1.Init.DMAContinuousRequests = ENABLE;
+  hadc1.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+  if (HAL_ADC_Init(&hadc1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure for the selected ADC regular channel its corresponding rank in the sequencer and its sample time.
+  */
+  sConfig.Channel = ADC_CHANNEL_0;
+  sConfig.Rank = 1;
+  sConfig.SamplingTime = ADC_SAMPLETIME_84CYCLES;
+  if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN ADC1_Init 2 */
+
+  /* USER CODE END ADC1_Init 2 */
+
+}
+
+/**
+  * @brief TIM2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM2_Init(void)
+{
+
+  /* USER CODE BEGIN TIM2_Init 0 */
+
+  /* USER CODE END TIM2_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM2_Init 1 */
+
+  /* USER CODE END TIM2_Init 1 */
+  htim2.Instance = TIM2;
+  htim2.Init.Prescaler = 15;
+  htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim2.Init.Period = 4999;
+  htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim2, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_UPDATE;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim2, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM2_Init 2 */
+
+  /* USER CODE END TIM2_Init 2 */
+
+}
+
+/**
+  * @brief TIM3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+  TIM_OC_InitTypeDef sConfigOC = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 15;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 999;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim3, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_TIM_PWM_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sConfigOC.OCMode = TIM_OCMODE_PWM1;
+  sConfigOC.Pulse = 0;
+  sConfigOC.OCPolarity = TIM_OCPOLARITY_HIGH;
+  sConfigOC.OCFastMode = TIM_OCFAST_DISABLE;
+  if (HAL_TIM_PWM_ConfigChannel(&htim3, &sConfigOC, TIM_CHANNEL_1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+  HAL_TIM_MspPostInit(&htim3);
+
+}
+
+/**
+  * @brief USART1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_USART1_UART_Init(void)
+{
+
+  /* USER CODE BEGIN USART1_Init 0 */
+
+  /* USER CODE END USART1_Init 0 */
+
+  /* USER CODE BEGIN USART1_Init 1 */
+
+  /* USER CODE END USART1_Init 1 */
+  huart1.Instance = USART1;
+  huart1.Init.BaudRate = 115200;
+  huart1.Init.WordLength = UART_WORDLENGTH_8B;
+  huart1.Init.StopBits = UART_STOPBITS_1;
+  huart1.Init.Parity = UART_PARITY_NONE;
+  huart1.Init.Mode = UART_MODE_TX_RX;
+  huart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart1.Init.OverSampling = UART_OVERSAMPLING_16;
+  if (HAL_UART_Init(&huart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN USART1_Init 2 */
+
+  /* USER CODE END USART1_Init 2 */
+
+}
+
+/**
+  * Enable DMA controller clock
+  */
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA2_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA2_Stream0_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Stream0_IRQn);
+  /* DMA2_Stream7_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA2_Stream7_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA2_Stream7_IRQn);
+
+}
+
+/**
+  * @brief GPIO Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_GPIO_Init(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  /* USER CODE BEGIN MX_GPIO_Init_1 */
+
+  /* USER CODE END MX_GPIO_Init_1 */
+
+  /* GPIO Ports Clock Enable */
+  __HAL_RCC_GPIOC_CLK_ENABLE();
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+
+  /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin : PC13 */
+  GPIO_InitStruct.Pin = GPIO_PIN_13;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+  /* USER CODE BEGIN MX_GPIO_Init_2 */
+
+  /* USER CODE END MX_GPIO_Init_2 */
+}
+
 /* USER CODE BEGIN 4 */
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+	if (huart->Instance == USART1)
+	{
+		if (!uartTestDone)
+		{
+			uartTestDone = 1;
+		}
+		uartBusy = 0;
+	}
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+	if (huart->Instance == USART1)
+	{
+		uartBusy = 0;
+	}
+}
+
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
+{
+	if (hadc->Instance == ADC1)
+	{
+		adcLatest = adcBuffer[7];
+		adcReady = 1;
+		adcHalfReady = 1;
+	}
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
+{
+	if (hadc->Instance == ADC1)
+	{
+		adcLatest = adcBuffer[15];
+		adcReady = 1;
+		adcHalfReady = 2;
+	}
+}
 
 /* USER CODE END 4 */
 
