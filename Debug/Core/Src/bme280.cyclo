@@ -1,0 +1,9 @@
+../Core/Src/bme280.c:33:26:rd	1
+../Core/Src/bme280.c:38:26:wr	1
+../Core/Src/bme280.c:43:9:bme280_chip_id	1
+../Core/Src/bme280.c:44:9:bme280_address	1
+../Core/Src/bme280.c:46:19:bme280_init	17
+../Core/Src/bme280.c:112:16:comp_temp	1
+../Core/Src/bme280.c:121:17:comp_press	2
+../Core/Src/bme280.c:138:17:comp_hum	1
+../Core/Src/bme280.c:152:19:bme280_read	5

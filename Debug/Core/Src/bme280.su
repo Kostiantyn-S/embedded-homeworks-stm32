@@ -1,0 +1,9 @@
+../Core/Src/bme280.c:33:26:rd	32	static
+../Core/Src/bme280.c:38:26:wr	32	static
+../Core/Src/bme280.c:43:9:bme280_chip_id	4	static
+../Core/Src/bme280.c:44:9:bme280_address	4	static
+../Core/Src/bme280.c:46:19:bme280_init	64	static
+../Core/Src/bme280.c:112:16:comp_temp	24	static
+../Core/Src/bme280.c:121:17:comp_press	328	static
+../Core/Src/bme280.c:138:17:comp_hum	24	static
+../Core/Src/bme280.c:152:19:bme280_read	40	static

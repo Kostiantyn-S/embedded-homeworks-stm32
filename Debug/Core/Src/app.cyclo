@@ -1,0 +1,10 @@
+../Core/Inc/link_protocol.h:47:23:link_crc8	4
+../Core/Src/app.c:43:13:uart_rx_arm	1
+../Core/Src/app.c:48:6:HAL_UART_RxCpltCallback	7
+../Core/Src/app.c:68:6:HAL_UART_ErrorCallback	2
+../Core/Src/app.c:75:13:uart_send	1
+../Core/Src/app.c:84:16:day_of_week	4
+../Core/Src/app.c:92:13:handle_cmd	14
+../Core/Src/app.c:132:13:send_frame	9
+../Core/Src/app.c:186:6:app_init	1
+../Core/Src/app.c:202:6:app_loop	4

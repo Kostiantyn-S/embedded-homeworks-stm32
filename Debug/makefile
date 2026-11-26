@@ -34,34 +34,34 @@ $(wildcard ../makefile.init) \
 $(wildcard ../makefile.targets) \
 
 
-BUILD_ARTIFACT_NAME := homework_4_7
+BUILD_ARTIFACT_NAME := stm32_sensor_node
 BUILD_ARTIFACT_EXTENSION := elf
 BUILD_ARTIFACT_PREFIX :=
 BUILD_ARTIFACT := $(BUILD_ARTIFACT_PREFIX)$(BUILD_ARTIFACT_NAME)$(if $(BUILD_ARTIFACT_EXTENSION),.$(BUILD_ARTIFACT_EXTENSION),)
 
 # Add inputs and outputs from these tool invocations to the build variables 
 EXECUTABLES += \
-homework_4_7.elf \
+stm32_sensor_node.elf \
 
 MAP_FILES += \
-homework_4_7.map \
+stm32_sensor_node.map \
 
 SIZE_OUTPUT += \
 default.size.stdout \
 
 OBJDUMP_LIST += \
-homework_4_7.list \
+stm32_sensor_node.list \
 
 
 # All Target
 all: main-build
 
 # Main-build Target
-main-build: homework_4_7.elf secondary-outputs
+main-build: stm32_sensor_node.elf secondary-outputs
 
 # Tool invocations
-homework_4_7.elf homework_4_7.map: $(OBJS) $(USER_OBJS) E:\stm32_test\homework_4_7\STM32F411CEUX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
-	arm-none-eabi-gcc -o "homework_4_7.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m4 -T"E:\stm32_test\homework_4_7\STM32F411CEUX_FLASH.ld" --specs=nosys.specs -Wl,-Map="homework_4_7.map" -Wl,--gc-sections -static --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
+stm32_sensor_node.elf stm32_sensor_node.map: $(OBJS) $(USER_OBJS) E:\stm32_test\stm32_sensor_node\STM32F411CEUX_FLASH.ld makefile objects.list $(OPTIONAL_TOOL_DEPS)
+	arm-none-eabi-gcc -o "stm32_sensor_node.elf" @"objects.list" $(USER_OBJS) $(LIBS) -mcpu=cortex-m4 -T"E:\stm32_test\stm32_sensor_node\STM32F411CEUX_FLASH.ld" --specs=nosys.specs -Wl,-Map="stm32_sensor_node.map" -Wl,--gc-sections -static -z noexecstack --specs=nano.specs -mfpu=fpv4-sp-d16 -mfloat-abi=hard -mthumb -Wl,--start-group -lc -lm -Wl,--end-group
 	@echo 'Finished building target: $@'
 	@echo ' '
 
@@ -70,14 +70,14 @@ default.size.stdout: $(EXECUTABLES) makefile objects.list $(OPTIONAL_TOOL_DEPS)
 	@echo 'Finished building: $@'
 	@echo ' '
 
-homework_4_7.list: $(EXECUTABLES) makefile objects.list $(OPTIONAL_TOOL_DEPS)
-	arm-none-eabi-objdump -h -S $(EXECUTABLES) > "homework_4_7.list"
+stm32_sensor_node.list: $(EXECUTABLES) makefile objects.list $(OPTIONAL_TOOL_DEPS)
+	arm-none-eabi-objdump -h -S $(EXECUTABLES) > "stm32_sensor_node.list"
 	@echo 'Finished building: $@'
 	@echo ' '
 
 # Other Targets
 clean:
-	-$(RM) default.size.stdout homework_4_7.elf homework_4_7.list homework_4_7.map
+	-$(RM) default.size.stdout stm32_sensor_node.elf stm32_sensor_node.list stm32_sensor_node.map
 	-@echo ' '
 
 secondary-outputs: $(SIZE_OUTPUT) $(OBJDUMP_LIST)
