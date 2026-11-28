@@ -1,10 +1,3 @@
-/*
- * link_protocol.h — спільний формат SPI-кадру STM32 -> ESP32-S3.
- * ФАЙЛ МАЄ БУТИ ОДНАКОВИМ в обох проєктах (stm32_sensor_node і esp32_display_node).
- *
- * Обидва МК little-endian (Cortex-M4 і Xtensa LX7), тому структуру можна
- * передавати "як є" байтами без перестановки.
- */
 #ifndef LINK_PROTOCOL_H
 #define LINK_PROTOCOL_H
 
@@ -14,13 +7,12 @@
 #define LINK_MAGIC0      0xA5
 #define LINK_MAGIC1      0x5A
 #define LINK_VERSION     1
-#define LINK_FRAME_SIZE  32   /* кратно 4 — вимога DMA SPI-slave на ESP32 */
+#define LINK_FRAME_SIZE  32
 
-#define LINK_FLAG_RTC_OK (1u << 0)  /* час з DS1307 валідний              */
-#define LINK_FLAG_BME_OK (1u << 1)  /* температура/тиск валідні           */
-#define LINK_FLAG_HUM_OK (1u << 2)  /* вологість є (BME280, не BMP280)    */
+#define LINK_FLAG_RTC_OK (1u << 0)
+#define LINK_FLAG_BME_OK (1u << 1)
+#define LINK_FLAG_HUM_OK (1u << 2)
 
-/* Відповідь ESP32 по MISO (приходить у НАСТУПНІЙ транзакції) */
 #define LINK_ACK_BYTE    0xAC
 
 typedef struct __attribute__((packed)) {
@@ -56,4 +48,4 @@ static inline uint8_t link_crc8(const uint8_t *data, size_t len)
     return crc;
 }
 
-#endif /* LINK_PROTOCOL_H */
+#endif
